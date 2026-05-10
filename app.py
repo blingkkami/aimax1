@@ -606,31 +606,6 @@ if "selected_role_task" not in st.session_state:
 if "use_mode_choice" not in st.session_state:
     st.session_state.use_mode_choice = "쉬운 선택"
 
-with st.sidebar:
-    st.header("설정")
-    if api_key:
-        st.success(".env에서 GOOGLE_API_KEY를 불러왔습니다.")
-    else:
-        st.warning(".env에서 GOOGLE_API_KEY를 찾지 못했습니다.")
-        api_key = st.text_input("Google API Key", type="password", placeholder="AIza...")
-
-    st.divider()
-    st.markdown("**오늘 MVP 범위**")
-    st.markdown("- 직무별 업무 선택\n- AI 업무 처리 방법 생성\n- 결과 다운로드")
-
-    st.divider()
-    st.download_button(
-        label="업무 처리 예시 파일 다운로드",
-        data=load_sample_work_input().encode("utf-8-sig"),
-        file_name="sample_work_input.txt",
-        mime="text/plain",
-    )
-    st.download_button(
-        label="회의용 프로젝트 문서 다운로드",
-        data=load_project_document().encode("utf-8-sig"),
-        file_name="project_document_office_ai.md",
-        mime="text/markdown",
-    )
 
 st.markdown("### 사용 방식")
 mode_col1, mode_col2 = st.columns(2)
@@ -682,7 +657,7 @@ st.subheader("AI 직원 실행")
 
 if st.button("AI 직원 실행하기", type="primary"):
     if not api_key.strip():
-        st.warning("Google API 키가 필요합니다. .env 파일에 GOOGLE_API_KEY를 넣어주세요.")
+        st.warning(".env 파일에 GOOGLE_API_KEY를 설정해주세요.")
     elif not keyword.strip():
         st.warning("업무 상황 또는 키워드를 입력해주세요.")
     else:
