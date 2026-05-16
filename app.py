@@ -135,6 +135,23 @@ def load_env_value(name: str) -> str:
     return ""
 
 
+def load_secret_value(name: str) -> str:
+    """Read a value from Streamlit secrets, environment variables, or .env."""
+    try:
+        secret_value = st.secrets.get(name, "")
+    except Exception:
+        secret_value = ""
+
+    if secret_value:
+        return str(secret_value).strip()
+
+    env_value = os.environ.get(name, "").strip()
+    if env_value:
+        return env_value
+
+    return load_env_value(name)
+
+
 def load_sample_input() -> str:
     sample_path = os.path.join(os.path.dirname(__file__), "sample_input.txt")
     if not os.path.exists(sample_path):
@@ -577,7 +594,7 @@ st.set_page_config(page_title="직장인 사무업무 AI 사용법 검색", page
 st.title("직장인 사무업무 AI 사용법 검색")
 st.caption("사무업무에 AI를 어떻게 활용할 수 있는지 검색하고, 정리하고, 실행 방법까지 안내합니다.")
 
-api_key = load_env_value("GOOGLE_API_KEY")
+api_key = load_secret_value("GOOGLE_API_KEY")
 
 if "last_result" not in st.session_state:
     st.session_state.last_result = ""
@@ -657,7 +674,7 @@ st.subheader("AI 직원 실행")
 
 if st.button("AI 직원 실행하기", type="primary"):
     if not api_key.strip():
-        st.warning(".env 파일에 GOOGLE_API_KEY를 설정해주세요.")
+        st.warning("Streamlit Secrets 또는 .env 파일에 GOOGLE_API_KEY를 설정해주세요.")
     elif not keyword.strip():
         st.warning("업무 상황 또는 키워드를 입력해주세요.")
     else:
