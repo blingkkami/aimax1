@@ -1,628 +1,744 @@
-import base64
 import os
-import smtplib
-from copy import deepcopy
-from dataclasses import dataclass
-from datetime import date, timedelta
-from email.message import EmailMessage
-from io import BytesIO
-from typing import Any
+from datetime import datetime
 
+import requests
 import streamlit as st
-from reportlab.lib import colors
-from reportlab.lib.enums import TA_RIGHT
-from reportlab.lib.pagesizes import A4
-from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
-from reportlab.lib.units import mm
-from reportlab.pdfbase import pdfmetrics
-from reportlab.pdfbase.ttfonts import TTFont
-from reportlab.platypus import Image, ListFlowable, ListItem, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
 
 
-VAT_RATE = 0.1
-FONT_REGULAR = r"C:\Windows\Fonts\malgun.ttf"
-FONT_BOLD = r"C:\Windows\Fonts\malgunbd.ttf"
+DEFAULT_INPUT = """엑셀로 거래처별 주문 내역을 정리해야 하는데,
+중복된 행이나 누락된 값이 있는지 확인하는 데 시간이 오래 걸립니다.
+직장인이 AI에게 어떻게 부탁하면 빠르게 정리할 수 있는지 쇼츠 영상으로 만들고 싶습니다."""
 
+DEFAULT_REPORT_INPUT = """2026년 직장인들이 업무에 AI를 활용하는 최신 사례를 찾아서
+사무직이 바로 따라 할 수 있는 방식으로 정리해주세요.
 
-@dataclass
-class QuoteItem:
-    name: str
-    description: str
-    quantity: int
-    weight: float
+특히 문서 정리, 보고서 작성, 엑셀 업무, 자료 조사에 도움이 되는 사례가 필요합니다."""
 
+DEFAULT_WORK_INPUT = """거래처별 주문 내역 엑셀 파일에서
+중복 주문, 누락된 수량, 비어 있는 금액을 찾아서 정리하고 싶습니다.
 
-SOURCE_LINKS = {
-    "quai": "https://quai.co.kr/guide/design",
-    "soomgo": "https://exsling.tistory.com/1303",
-    "mider": "https://media-cdn.linkareer.com/activity_manager/applications/6673",
+AI를 어떻게 활용하면 이 업무를 빠르게 처리할 수 있는지
+순서대로 알려주세요."""
+
+POPULAR_OFFICE_AI_TASKS = [
+    {
+        "title": "엑셀 중복/누락 찾기",
+        "text": "엑셀 파일에서 중복된 행, 비어 있는 값, 이상한 숫자를 찾아 정리하고 싶습니다. AI를 활용해서 빠르게 검수하고 표로 정리하는 방법을 알려주세요.",
+    },
+    {
+        "title": "회의록 요약",
+        "text": "회의록이나 녹취 내용을 보고 핵심 결정사항, 담당자별 할 일, 마감일을 정리하고 싶습니다. AI로 회의 내용을 업무용 요약본으로 만드는 방법을 알려주세요.",
+    },
+    {
+        "title": "보고서 초안 작성",
+        "text": "흩어져 있는 자료를 바탕으로 업무 보고서 초안을 작성하고 싶습니다. AI에게 어떤 순서로 자료를 주고 보고서 구조를 만들게 하면 좋을지 알려주세요.",
+    },
+    {
+        "title": "거래처 이메일 작성",
+        "text": "거래처에 보낼 정중한 이메일을 빠르게 작성하고 싶습니다. 상황과 요청사항만 넣으면 AI가 이메일 초안을 만들 수 있게 방법과 프롬프트를 알려주세요.",
+    },
+    {
+        "title": "자료 조사/비교 정리",
+        "text": "특정 주제에 대한 자료를 검색해서 핵심 내용, 장단점, 비교표로 정리하고 싶습니다. AI를 활용해 신뢰도 있는 자료를 찾고 정리하는 방법을 알려주세요.",
+    },
+    {
+        "title": "문서 오탈자/누락 검수",
+        "text": "계약서, 제안서, 안내문 같은 문서에서 오탈자, 빠진 항목, 앞뒤가 맞지 않는 내용을 찾고 싶습니다. AI로 문서를 검수하는 방법을 알려주세요.",
+    },
+    {
+        "title": "기획안 아이디어 정리",
+        "text": "새로운 이벤트, 콘텐츠, 상품 기획 아이디어를 정리하고 싶습니다. AI를 활용해 아이디어를 뽑고 실행 가능한 기획안으로 정리하는 방법을 알려주세요.",
+    },
+    {
+        "title": "고객 문의 답변 초안",
+        "text": "고객 문의 내용을 보고 친절하고 정확한 답변 초안을 만들고 싶습니다. AI가 답변을 작성하되 사람이 확인해야 할 부분까지 구분하는 방법을 알려주세요.",
+    },
+    {
+        "title": "재고/주문 현황 정리",
+        "text": "제품별 재고, 주문 수량, 부족한 품목을 정리하고 싶습니다. 엑셀 데이터를 AI로 분석해서 확인해야 할 항목을 뽑는 방법을 알려주세요.",
+    },
+    {
+        "title": "긴 글 핵심 요약",
+        "text": "긴 기사, 보고서, 공지문을 읽고 핵심 요약, 해야 할 일, 중요한 숫자만 빠르게 정리하고 싶습니다. AI로 업무용 요약문을 만드는 방법을 알려주세요.",
+    },
+]
+
+ROLE_TASKS = {
+    "비서실": [
+        ("회의록 요약 + 액션아이템", "회의록이나 회의 메모를 넣으면 핵심 논의 내용, 결정사항, 담당자별 액션아이템, 마감일을 표로 정리하고 싶습니다."),
+        ("대표 보고 브리핑 1페이지", "여러 자료나 긴 문서를 넣으면 대표 보고용으로 핵심 요약, 주요 이슈, 의사결정 필요사항을 1페이지 브리핑 형태로 정리하고 싶습니다."),
+        ("일정 조율 메일", "미팅 후보 일정과 참석자 상황을 넣으면 일정 조율용 메일 초안, 회신 후보 문구, 확정 안내문을 만들고 싶습니다."),
+        ("출장/방문 의전 체크리스트", "출장이나 외부 손님 방문 정보를 넣으면 일정표, 준비물, 동선, 의전 체크리스트를 자동으로 작성하고 싶습니다."),
+        ("회의 전 사전자료 요약", "회의 전에 읽어야 할 자료를 넣으면 참석자가 빠르게 이해할 수 있는 사전 요약본과 확인 질문을 만들고 싶습니다."),
+        ("긴 메일 보고용 재작성", "긴 이메일 내용을 넣으면 상사에게 보고하기 좋은 톤으로 핵심만 요약하고, 필요한 대응안을 정리하고 싶습니다."),
+        ("주간 일정 우선순위 정리", "주간 일정 목록을 넣으면 중요도와 긴급도에 따라 우선순위를 나누고, 오늘 먼저 처리할 일을 정리하고 싶습니다."),
+    ],
+    "경영지원/총무": [
+        ("사내 공지문 초안", "공지해야 할 내용을 넣으면 직원들이 이해하기 쉬운 사내 공지문 초안을 제목, 본문, 유의사항 형식으로 작성하고 싶습니다."),
+        ("사내 규정/복지 쉬운 말 요약", "사내 규정이나 복지 제도 문서를 넣으면 직원들이 이해하기 쉬운 말로 핵심 내용, 적용 대상, 주의사항을 요약하고 싶습니다."),
+        ("영수증 항목 분류표", "영수증 사진이나 비용 내역을 넣으면 날짜, 사용처, 금액, 비용 항목, 확인 필요 여부로 분류표를 만들고 싶습니다."),
+        ("비용 정산 누락/중복 체크", "비용 정산 내역을 넣으면 누락된 항목, 중복된 항목, 금액 이상 항목을 찾아 표로 정리하고 싶습니다."),
+        ("비품 구매 요청 표 정리", "비품 구매 요청 내용을 넣으면 품목, 수량, 예상 금액, 요청 부서, 우선순위별 표로 정리하고 싶습니다."),
+        ("계약서 필수 항목 체크", "계약서 내용을 넣으면 계약 기간, 금액, 지급 조건, 해지 조건, 서명란 등 필수 항목 누락 여부를 체크리스트로 확인하고 싶습니다."),
+        ("자산관리대장 표준화", "자산관리대장 데이터를 넣으면 자산명, 관리번호, 위치, 담당자, 상태 값을 표준화하고 누락된 값을 찾고 싶습니다."),
+        ("월간 총무 보고 요약", "한 달 동안의 총무 업무 내역을 넣으면 주요 처리사항, 비용, 이슈, 다음 달 할 일을 보고용 요약문으로 만들고 싶습니다."),
+    ],
+    "영업지원": [
+        ("거래처별 이메일 초안", "거래처 상황과 요청사항을 넣으면 정중한 이메일 초안을 작성하고, 거래처별 톤을 유지하는 방법까지 알고 싶습니다."),
+        ("견적 요청 메일", "견적 요청 상황을 넣으면 신규 문의, 재견적 요청, 가격 조정 요청 등 상황별 견적 요청 메일을 빠르게 작성하고 싶습니다."),
+        ("발주서/주문서 표 정리", "발주서나 주문서 내용을 넣으면 거래처, 상품명, 수량, 단가, 납기일, 확인 필요 항목을 표로 정리하고 싶습니다."),
+        ("고객 문의 답변 초안", "고객 문의 내용을 넣으면 친절한 답변 초안을 만들고, 사람이 확인해야 할 금액/일정/정책 부분을 따로 표시하고 싶습니다."),
+        ("영업 실적 주간 보고", "영업 실적과 활동 메모를 넣으면 주간 보고용으로 성과, 이슈, 다음 액션을 정리하고 싶습니다."),
+        ("거래처별 진행현황 표", "거래처별 미팅, 견적, 계약, 납품 진행 상황을 넣으면 단계별 현황표와 확인할 일을 만들고 싶습니다."),
+        ("미응답 고객 팔로업", "미응답 고객 리스트를 넣으면 우선순위를 정하고, 다시 연락할 팔로업 문구를 상황별로 만들고 싶습니다."),
+        ("회의 후 후속조치 메일", "거래처 회의 메모를 넣으면 감사 인사, 결정사항, 후속 요청, 일정 확인이 포함된 메일을 작성하고 싶습니다."),
+    ],
+    "온라인 쇼핑몰 운영": [
+        ("CS 답변 초안", "배송, 교환, 반품, 상품 문의 내용을 넣으면 고객에게 보낼 친절한 CS 답변 초안을 만들고 싶습니다."),
+        ("리뷰 감성 분석", "상품 리뷰를 넣으면 긍정 리뷰, 부정 리뷰, 반복 불만, 개선 포인트를 분류하고 요약하고 싶습니다."),
+        ("상품명/옵션명 표준화", "상품명과 옵션명을 넣으면 고객이 이해하기 쉬운 표준 상품명, 옵션명, 옵션 그룹으로 정리하고 싶습니다."),
+        ("주문/재고 현황 요약", "주문 내역과 재고표를 넣으면 부족한 품목, 과잉 재고, 중복 주문, 확인 필요한 항목을 요약하고 싶습니다."),
+        ("상품 상세설명 초안", "상품 특징과 스펙을 넣으면 쇼핑몰 상세설명 초안을 고객이 이해하기 쉬운 문장으로 작성하고 싶습니다."),
+        ("반품/교환 안내문", "반품이나 교환 정책을 넣으면 고객에게 안내할 수 있는 쉽고 정중한 안내문을 만들고 싶습니다."),
+        ("FAQ 자동 응답 문구", "자주 묻는 질문과 답변 기준을 넣으면 쇼핑몰 고객 응대용 FAQ 답변 문구를 만들고 싶습니다."),
+        ("경쟁사 상품 비교표", "경쟁사 상품 정보를 검색하거나 입력하면 가격, 구성, 장점, 차별점을 비교표로 정리하고 싶습니다."),
+    ],
+    "상세페이지/마케팅 보조": [
+        ("상세페이지 구성안", "상품 정보를 넣으면 상세페이지 섹션 순서, 제목, 핵심 문구, 이미지에 들어갈 내용을 구성하고 싶습니다."),
+        ("상품 USP 추출", "상품 특징과 고객 리뷰를 넣으면 고객이 구매해야 할 핵심 장점 3~5개를 뽑고 소구점으로 정리하고 싶습니다."),
+        ("카피 문구 대량 생성", "상품 정보를 넣으면 타이틀, 서브카피, 배너 문구, 버튼 문구를 여러 버전으로 만들고 싶습니다."),
+        ("리뷰 기반 소구점", "고객 리뷰를 넣으면 반복적으로 언급되는 만족 포인트와 불만 포인트를 정리해 마케팅 문구로 바꾸고 싶습니다."),
+        ("광고 후킹 문구", "상품이나 서비스 정보를 넣으면 SNS 광고, 배너, 쇼츠 첫 문장에 쓸 후킹 문구를 여러 버전으로 만들고 싶습니다."),
+        ("경쟁상품 차별점 표", "경쟁상품 정보를 넣거나 검색해서 우리 상품의 차별점, 약점, 강조할 포인트를 표로 정리하고 싶습니다."),
+        ("상세페이지 FAQ 문구", "상품 문의와 고객 걱정 포인트를 넣으면 상세페이지 하단에 넣을 FAQ 문구를 만들고 싶습니다."),
+        ("전환형/정보형 문구 분리", "상품 설명을 넣으면 구매를 유도하는 전환형 문구와 정보를 전달하는 정보형 문구를 나눠 작성하고 싶습니다."),
+    ],
 }
 
 
-CREATIVE_TEMPLATES: dict[str, dict[str, Any]] = {
-    "브랜드/로고 디자인": {
-        "delivery": "AI/PDF/PNG 로고 파일",
-        "days": 10,
-        "market": {
-            "summary": "프리랜서 로고 30~100만원, 전문 디자이너 50~300만원, 브랜딩 단가표 400만원",
-            "average": 650000,
-            "levels": {"기본형": 300000, "표준형": 650000, "고급형": 1750000, "프리미엄": 4000000},
-            "source": "쿼이 디자인 견적 가이드, 미더 서비스 단가표",
-            "url": SOURCE_LINKS["quai"],
-        },
-        "items": [
-            QuoteItem("브랜드 방향 정리", "브랜드 성격, 고객층, 사용 목적에 맞춘 방향 설정", 1, 0.18),
-            QuoteItem("로고 시안 제작", "브랜드 콘셉트에 맞춘 로고 시안 제작", 2, 0.52),
-            QuoteItem("수정 및 다듬기", "선택 시안 기준 형태, 색상, 비율 보정", 1, 0.18),
-            QuoteItem("최종 파일 패키징", "인쇄와 웹 사용을 위한 파일 형식별 정리", 1, 0.12),
-        ],
-        "included": [
-            "브랜드 방향 및 로고 사용 목적 정리",
-            "로고 시안 제작 및 선택 시안 기준 수정",
-            "기본 컬러/흑백 버전 정리",
-            "AI, PDF, PNG 등 최종 파일 전달",
-        ],
-    },
-    "패키지/상세페이지 디자인": {
-        "delivery": "인쇄용 AI/PDF 또는 JPG/PNG 파일",
-        "days": 10,
-        "market": {
-            "summary": "상세페이지 디자인 30~100만원, 디지털 디자인 30~500만원, 펀딩 상세페이지 150만원+",
-            "average": 650000,
-            "levels": {"기본형": 300000, "표준형": 650000, "고급형": 1500000, "프리미엄": 2500000},
-            "source": "쿼이 디자인 견적 가이드, 미더 서비스 단가표",
-            "url": SOURCE_LINKS["quai"],
-        },
-        "items": [
-            QuoteItem("기획 및 구성", "제품 콘셉트와 구매 흐름에 맞춘 정보 구조 정리", 1, 0.22),
-            QuoteItem("메인 디자인", "브랜드 톤에 맞춘 핵심 디자인 제작", 1, 0.50),
-            QuoteItem("문구/소구점 정리", "고객이 이해하기 쉬운 문구와 핵심 소구점 정리", 1, 0.14),
-            QuoteItem("최종 파일 정리", "인쇄 또는 업로드가 가능한 최종 파일 정리", 1, 0.14),
-        ],
-        "included": [
-            "제품 콘셉트와 브랜드 방향에 맞춘 디자인 작업",
-            "문구, 소구점, 이미지 및 정보 배치 정리",
-            "기본 수정 반영",
-            "최종 납품용 파일 정리 및 전달",
-        ],
-    },
-    "일러스트/캐릭터": {
-        "delivery": "PNG/JPG/PDF 및 원본 파일",
-        "days": 14,
-        "market": {
-            "summary": "공개 평균 자료가 부족해 평균값 확정 전입니다. 작가 경력, 사용 범위, 저작권 조건에 따라 변동이 큽니다.",
-            "average": None,
-            "levels": {"기본형": 0, "표준형": 0, "고급형": 0, "프리미엄": 0},
-            "source": "시장 평균 데이터 보완 필요",
-            "url": "",
-        },
-        "items": [
-            QuoteItem("콘셉트 설정", "용도와 분위기에 맞춘 캐릭터/일러스트 방향 정리", 1, 0.18),
-            QuoteItem("러프 시안", "구도와 형태를 확인하기 위한 러프 시안 제작", 2, 0.22),
-            QuoteItem("본 작업", "선택 시안을 기준으로 완성도 있는 본 작업 진행", 1, 0.48),
-            QuoteItem("상업용 파일 정리", "사용 범위에 맞춘 해상도와 파일 형식 정리", 1, 0.12),
-        ],
-        "included": [
-            "작업 용도와 분위기 기준의 콘셉트 정리",
-            "러프 시안 및 선택 시안 기준 본 작업",
-            "기본 수정 반영",
-            "사용 목적에 맞춘 최종 이미지 파일 전달",
-        ],
-    },
-    "영상 편집/모션": {
-        "delivery": "MP4 영상 파일",
-        "days": 7,
-        "market": {
-            "summary": "숨고 영상 편집 평균 23만원(10~30만원), 1분 편집 영상 단가표 120만원~",
-            "average": 230000,
-            "levels": {"기본형": 230000, "표준형": 600000, "고급형": 1200000, "프리미엄": 2500000},
-            "source": "숨고 예상 비용 정리, 미더 서비스 단가표",
-            "url": SOURCE_LINKS["soomgo"],
-        },
-        "items": [
-            QuoteItem("구성 정리", "원본 자료와 목적에 맞춘 영상 흐름 구성", 1, 0.18),
-            QuoteItem("컷 편집", "불필요한 구간을 정리하고 영상 흐름을 편집", 1, 0.36),
-            QuoteItem("자막/그래픽", "이해를 돕는 자막, 타이틀, 간단한 그래픽 적용", 1, 0.28),
-            QuoteItem("색보정/BGM", "영상 톤 정리, 배경음악 및 효과음 적용", 1, 0.18),
-        ],
-        "included": [
-            "영상 흐름 구성 및 기본 컷 편집",
-            "자막, 타이틀, 그래픽 요소 적용",
-            "기본 색보정 및 음원/효과음 적용",
-            "최종 MP4 파일 전달",
-        ],
-    },
-    "사진 촬영/보정": {
-        "delivery": "보정본 JPG 및 원본 협의",
-        "days": 7,
-        "market": {
-            "summary": "제품 촬영 20~80만원, 촬영 패키지 단가표 250만원+",
-            "average": 500000,
-            "levels": {"기본형": 200000, "표준형": 500000, "고급형": 1200000, "프리미엄": 2500000},
-            "source": "쿼이 디자인 견적 가이드, 미더 서비스 단가표",
-            "url": SOURCE_LINKS["quai"],
-        },
-        "items": [
-            QuoteItem("촬영 기획", "촬영 목적, 컷 구성, 스타일 방향 정리", 1, 0.18),
-            QuoteItem("촬영 진행", "협의된 시간과 컷 수 기준의 촬영 진행", 1, 0.50),
-            QuoteItem("셀렉 및 기본 보정", "사용 컷 선별과 톤, 밝기, 색감 보정", 1, 0.18),
-            QuoteItem("고급 보정", "피부, 제품, 배경 등 세부 리터칭 작업", 1, 0.14),
-        ],
-        "included": [
-            "촬영 방향 및 컷 구성 정리",
-            "협의된 범위 내 촬영 진행",
-            "기본 셀렉 및 색감 보정",
-            "최종 보정 이미지 파일 전달",
-        ],
-    },
-    "카피/카드뉴스 콘텐츠": {
-        "delivery": "문서 파일 또는 업로드용 이미지/텍스트",
-        "days": 5,
-        "market": {
-            "summary": "카드뉴스 정보전달형 40만원, 스토리텔링형 70만원, 스토리디자인형 100~120만원",
-            "average": 700000,
-            "levels": {"기본형": 400000, "표준형": 700000, "고급형": 1200000, "프리미엄": 2200000},
-            "source": "미더 서비스 단가표",
-            "url": SOURCE_LINKS["mider"],
-        },
-        "items": [
-            QuoteItem("자료 분석", "브랜드, 상품, 고객층, 목적에 맞춘 자료 정리", 1, 0.18),
-            QuoteItem("콘텐츠 구조 기획", "읽는 흐름과 설득 구조에 맞춘 원고 구성", 1, 0.26),
-            QuoteItem("본문/카피 작성", "목적에 맞춘 카피, 상세 문구, 콘텐츠 본문 작성", 1, 0.40),
-            QuoteItem("수정 및 톤 정리", "피드백 반영과 문체, 톤, 표현 정리", 1, 0.16),
-        ],
-        "included": [
-            "브랜드와 상품 자료 분석",
-            "콘텐츠 구조 및 핵심 메시지 정리",
-            "목적에 맞춘 본문 작성",
-            "기본 수정 및 최종 문구 정리",
-        ],
-    },
-}
+def load_env_value(name: str) -> str:
+    """Read a single value from .env without adding another dependency."""
+    env_path = os.path.join(os.path.dirname(__file__), ".env")
+    if not os.path.exists(env_path):
+        return ""
 
-QUALITY_LEVELS = {
-    "기본형": "시장 하단 참고가",
-    "표준형": "시장 평균 또는 중간값",
-    "고급형": "전문가/고난도 작업 참고가",
-    "프리미엄": "전략/확장/패키지 작업 참고가",
-}
+    with open(env_path, "r", encoding="utf-8") as file:
+        for line in file:
+            line = line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
 
-MESSAGE_TONES = ["정중한 톤", "친근한 톤", "짧고 깔끔한 톤", "기업용 공식 톤"]
-LOGO_POSITIONS = ["상단 왼쪽", "상단 중앙", "상단 오른쪽", "워터마크", "로고 없음"]
+            key, value = line.split("=", 1)
+            if key.strip() == name:
+                return value.strip().strip('"').strip("'")
+
+    return ""
 
 
-def register_fonts() -> tuple[str, str]:
-    if os.path.exists(FONT_REGULAR) and os.path.exists(FONT_BOLD):
-        pdfmetrics.registerFont(TTFont("Malgun", FONT_REGULAR))
-        pdfmetrics.registerFont(TTFont("MalgunBold", FONT_BOLD))
-        return "Malgun", "MalgunBold"
-    return "Helvetica", "Helvetica-Bold"
+def load_secret_value(name: str) -> str:
+    """Read a value from Streamlit secrets, environment variables, or .env."""
+    try:
+        secret_value = st.secrets.get(name, "")
+    except Exception:
+        secret_value = ""
+
+    if secret_value:
+        return str(secret_value).strip()
+
+    env_value = os.environ.get(name, "").strip()
+    if env_value:
+        return env_value
+
+    return load_env_value(name)
 
 
-FONT_NAME, FONT_BOLD_NAME = register_fonts()
+def load_sample_input() -> str:
+    sample_path = os.path.join(os.path.dirname(__file__), "sample_input.txt")
+    if not os.path.exists(sample_path):
+        return DEFAULT_INPUT
+
+    with open(sample_path, "r", encoding="utf-8") as file:
+        return file.read().strip()
 
 
-def money(value: int | float | None) -> str:
-    if value is None:
-        return "자료 보완 필요"
-    return f"{int(round(value)):,}원"
+def load_sample_report_input() -> str:
+    sample_path = os.path.join(os.path.dirname(__file__), "sample_report_input.txt")
+    if not os.path.exists(sample_path):
+        return DEFAULT_REPORT_INPUT
+
+    with open(sample_path, "r", encoding="utf-8") as file:
+        return file.read().strip()
 
 
-def parse_money(value: Any) -> int:
-    if isinstance(value, (int, float)):
-        return int(value)
-    cleaned = "".join(ch for ch in str(value) if ch.isdigit())
-    return int(cleaned or 0)
+def load_sample_work_input() -> str:
+    sample_path = os.path.join(os.path.dirname(__file__), "sample_work_input.txt")
+    if not os.path.exists(sample_path):
+        return DEFAULT_WORK_INPUT
+
+    with open(sample_path, "r", encoding="utf-8") as file:
+        return file.read().strip()
 
 
-def get_market_total(template_name: str, quality_name: str) -> int:
-    return int(CREATIVE_TEMPLATES[template_name]["market"]["levels"].get(quality_name, 0))
+def load_project_document() -> str:
+    document_path = os.path.join(
+        os.path.dirname(__file__),
+        "프로젝트문서_직장인사무업무AI사용법검색.md",
+    )
+    if not os.path.exists(document_path):
+        return "프로젝트 문서를 찾을 수 없습니다."
+
+    with open(document_path, "r", encoding="utf-8") as file:
+        return file.read()
 
 
-def load_items(template_name: str, quality_name: str) -> list[dict[str, Any]]:
-    total = get_market_total(template_name, quality_name)
-    rows = []
-    for item in CREATIVE_TEMPLATES[template_name]["items"]:
-        unit_price = int(round((total * item.weight) / item.quantity / 1000) * 1000) if total else 0
-        rows.append({"항목": item.name, "설명": item.description, "수량": item.quantity, "단가": unit_price})
-    return rows
-
-
-def seed_state() -> None:
-    today = date.today()
-    defaults = {
-        "template_name": "브랜드/로고 디자인",
-        "quality_name": "표준형",
-        "quote_number": f"Q-{today.strftime('%Y%m%d')}-001",
-        "quote_date": today,
-        "valid_until": today + timedelta(days=14),
-        "supplier": "블링까미 스튜디오",
-        "supplier_email": "",
-        "supplier_phone": "",
-        "client_name": "고객님",
-        "client_email": "",
-        "project_name": "브랜드 로고 디자인",
-        "delivery_format": CREATIVE_TEMPLATES["브랜드/로고 디자인"]["delivery"],
-        "delivery_days": CREATIVE_TEMPLATES["브랜드/로고 디자인"]["days"],
-        "deposit_rate": 50,
-        "revision_count": 2,
-        "logo_position": "상단 오른쪽",
-        "message_tone": "정중한 톤",
-        "extra_note": "",
-        "quote_items": load_items("브랜드/로고 디자인", "표준형"),
-        "item_editor_version": 0,
-        "generated_pdf": None,
-        "generated_pdf_name": "",
-        "generated_eml": None,
-    }
-    for key, value in defaults.items():
-        if key not in st.session_state:
-            st.session_state[key] = value
-
-
-def reset_template() -> None:
-    template = CREATIVE_TEMPLATES[st.session_state.template_name]
-    st.session_state.delivery_format = template["delivery"]
-    st.session_state.delivery_days = template["days"]
-    st.session_state.quote_items = load_items(st.session_state.template_name, st.session_state.quality_name)
-    st.session_state.item_editor_version += 1
-    st.session_state.generated_pdf = None
-    st.session_state.generated_eml = None
-
-
-def build_cautions() -> list[str]:
-    return [
-        f"수정은 {st.session_state.revision_count}회까지 포함됩니다. 추가 수정은 난이도에 따라 별도 비용이 발생할 수 있습니다.",
-        f"최종 납품 파일은 {st.session_state.delivery_format} 형식으로 제공됩니다.",
-        f"작업 착수 전 계약금 {st.session_state.deposit_rate}% 선입금을 원칙으로 합니다.",
-        "상업적 사용 범위, 저작권 양도, 2차 가공 여부는 견적 확정 전 별도 협의가 필요할 수 있습니다.",
-        f"본 견적서의 유효기간은 {st.session_state.valid_until.strftime('%Y년 %m월 %d일')}까지입니다.",
-    ]
-
-
-def client_message(items: list[dict[str, Any]]) -> str:
-    names = ", ".join(row["항목"] for row in items[:4])
-    if st.session_state.message_tone == "친근한 톤":
-        opening = f"안녕하세요, {st.session_state.client_name}! 요청주신 창작 작업 견적서를 전달드립니다."
-    elif st.session_state.message_tone == "짧고 깔끔한 톤":
-        opening = f"안녕하세요, {st.session_state.client_name}. 견적서를 전달드립니다."
-    elif st.session_state.message_tone == "기업용 공식 톤":
-        opening = f"안녕하세요, {st.session_state.client_name}. 요청하신 {st.session_state.project_name} 견적서를 송부드립니다."
+def make_result_filename(mode: str) -> str:
+    if "검색해서 보고서" in mode:
+        prefix = "search_report"
+    elif "사무업무" in mode:
+        prefix = "office_ai_workflow"
     else:
-        opening = f"안녕하세요, {st.session_state.client_name}."
-
-    lines = [
-        opening,
-        "",
-        f"요청주신 '{st.session_state.project_name}' 작업에 대한 견적서를 전달드립니다.",
-        f"본 견적에는 {names} 등이 포함되어 있으며, 창작 범위와 납품 형식을 기준으로 산정되었습니다.",
-        f"수정은 {st.session_state.revision_count}회까지 포함되며, 최종 파일은 {st.session_state.delivery_format}로 전달드립니다.",
-        f"견적 유효기간은 {st.session_state.valid_until.strftime('%Y년 %m월 %d일')}까지입니다.",
-    ]
-    if st.session_state.extra_note.strip():
-        lines.extend(["", st.session_state.extra_note.strip()])
-    lines.extend(["", "확인 후 궁금하신 점이 있으시면 편하게 말씀 부탁드립니다.", "감사합니다."])
-    return "\n".join(lines)
+        prefix = "ai_video_plan"
+    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    return f"{prefix}_{timestamp}.txt"
 
 
-def make_styles() -> dict[str, ParagraphStyle]:
-    base = getSampleStyleSheet()
-    return {
-        "title": ParagraphStyle("title", fontName=FONT_BOLD_NAME, fontSize=22, leading=28, textColor=colors.HexColor("#172033"), wordWrap="CJK"),
-        "sub": ParagraphStyle("sub", fontName=FONT_NAME, fontSize=8.5, leading=13, alignment=TA_RIGHT, textColor=colors.HexColor("#64748B"), wordWrap="CJK"),
-        "h2": ParagraphStyle("h2", fontName=FONT_BOLD_NAME, fontSize=11, leading=15, spaceBefore=9, spaceAfter=5, textColor=colors.HexColor("#0F766E"), wordWrap="CJK"),
-        "small": ParagraphStyle("small", fontName=FONT_NAME, fontSize=8, leading=12, textColor=colors.HexColor("#334155"), wordWrap="CJK"),
-        "bold": ParagraphStyle("bold", parent=base["BodyText"], fontName=FONT_BOLD_NAME, fontSize=8.5, leading=12.5, textColor=colors.HexColor("#172033"), wordWrap="CJK"),
+def save_result_file(result: str, mode: str) -> str:
+    output_dir = os.path.join(os.path.dirname(__file__), "outputs")
+    os.makedirs(output_dir, exist_ok=True)
+
+    filename = make_result_filename(mode)
+    output_path = os.path.join(output_dir, filename)
+    with open(output_path, "w", encoding="utf-8-sig") as file:
+        file.write(result)
+
+    return output_path
+
+
+def apply_popular_task(task_index: int, selected_mode: str) -> None:
+    task = POPULAR_OFFICE_AI_TASKS[task_index]
+
+    if "영상 기획서" in selected_mode:
+        st.session_state.input_text = (
+            f"{task['title']} 업무를 주제로 직장인 AI 꿀팁 쇼츠 영상을 만들고 싶습니다.\n\n"
+            f"{task['text']}"
+        )
+    elif "검색해서 보고서" in selected_mode:
+        st.session_state.report_input_text = (
+            f"{task['title']}에 대해 사무직 직장인이 알아야 할 최신 활용 방법을 검색해서 보고서로 정리해주세요.\n\n"
+            f"{task['text']}"
+        )
+    else:
+        st.session_state.work_input_text = task["text"]
+
+    st.session_state.selected_popular_task = task["title"]
+    st.session_state.selected_popular_task_text = task["text"]
+
+
+def apply_role_task(role: str, title: str, task_text: str) -> None:
+    st.session_state.work_input_text = (
+        f"{role} 업무 중 '{title}'을 처리하고 싶습니다.\n\n"
+        f"{task_text}\n\n"
+        "AI를 잘 모르는 사람도 따라 할 수 있게, 준비할 자료와 실행 순서를 쉽게 알려주세요."
+    )
+    st.session_state.selected_role_task = f"{role} - {title}"
+    st.session_state.use_mode_choice = "쉬운 선택"
+
+
+def create_prompt(keyword: str) -> str:
+    return f"""
+당신은 직장인 대상 유튜브 쇼츠/릴스 영상 제작 PD이자 촬영 지시서를 만드는 전문가입니다.
+
+아래 입력 내용을 바탕으로, 사무직 직장인이 AI(Claude, ChatGPT, Gemini 등)로
+반복 업무를 빠르게 처리하는 15~20초짜리 AI 꿀팁 영상 제작안 1개를 완성도 있게 만들어주세요.
+마지막에는 같은 방향의 예비 주제 2개만 짧게 제안해주세요.
+
+중요:
+- 단순 아이디어가 아니라, 촬영자가 그대로 보고 영상을 만들 수 있는 "제작 지시서"로 작성하세요.
+- 각 기획안은 반드시 끝까지 완성하세요.
+- 문장이 중간에서 끊기면 안 됩니다.
+
+[사용자 입력]
+{keyword}
+
+아래 형식을 반드시 지켜주세요.
+
+---
+# 바로 촬영 가능한 영상 제작안
+
+1. 영상 제목
+-
+
+2. 영상 콘셉트
+- 대상 시청자:
+- 해결할 문제:
+- 영상 톤:
+- 시청자가 얻는 결과:
+
+3. 15~20초 장면 구성표
+| 시간 | 화면 | 내레이션/대사 | 자막 | 촬영/편집 메모 |
+|---|---|---|---|---|
+| 0~3초 |  |  |  |  |
+| 3~7초 |  |  |  |  |
+| 7~13초 |  |  |  |  |
+| 13~18초 |  |  |  |  |
+
+4. 촬영용 전체 대본
+- 오프닝:
+- 본문:
+- 마무리:
+
+5. 실제로 AI에게 입력할 프롬프트
+```text
+여기에 바로 복사해서 쓸 수 있는 프롬프트 작성
+```
+
+6. 촬영에 필요한 예시 자료
+- 예시 엑셀/문서에 들어갈 컬럼 또는 내용:
+- 보여줄 전 화면:
+- 보여줄 후 화면:
+
+7. 준비물 체크리스트
+- 
+- 
+- 
+
+8. 편집 체크리스트
+- 첫 3초에 문제 상황이 보이는가:
+- AI 프롬프트가 화면에 보이는가:
+- 전/후 비교가 보이는가:
+- 마지막에 따라 해보고 싶게 끝나는가:
+
+9. 예비 주제 2개
+- 예비 주제 1:
+- 예비 주제 2:
+
+10. 완성 영상 한 줄 설명
+-
+---
+
+작성 조건:
+- 직업군을 너무 좁히지 말고 모든 사무직이 공감할 수 있게 작성
+- 제목은 직장인이 바로 클릭하고 싶게 구체적으로 작성
+- AI 프롬프트는 실제로 복사해서 쓸 수 있게 작성
+- 대본은 짧고 자연스럽게, 바로 촬영 가능한 말투로 작성
+- 화면 예시는 "엑셀 화면", "AI 채팅창", "전/후 비교"처럼 실제 촬영 장면으로 작성
+- 어려운 전문 용어 없이 초보자도 이해할 수 있게 작성
+- 과장된 자동화 표현보다, 실제 업무 시간을 줄이는 실용적인 팁으로 작성
+- 결과는 반드시 한국어로 작성
+- 메인 제작안 1개는 반드시 촬영 가능한 수준으로 자세히 작성
+- 예비 주제 2개는 제목과 핵심 아이디어만 짧게 작성
+""".strip()
+
+
+def create_report_prompt(topic: str) -> str:
+    return f"""
+당신은 바쁜 사무직 직장인을 위해 필요한 정보를 검색하고 보고서로 정리해주는 AI 직원입니다.
+
+아래 요청에 대해 최신 정보를 검색해서, 바로 업무에 활용할 수 있는 한국어 보고서로 정리해주세요.
+
+[사용자 요청]
+{topic}
+
+아래 형식으로 작성해주세요.
+
+---
+# 검색 기반 업무 보고서
+
+## 1. 핵심 요약
+- 중요한 내용 3~5개를 짧게 정리
+
+## 2. 지금 알아야 할 배경
+- 왜 이 정보가 중요한지 설명
+
+## 3. 업무에 바로 쓰는 정리
+- 사무직이 실제 업무에서 활용할 수 있는 방식으로 정리
+
+## 4. 보고서/콘텐츠에 넣을 문장
+- 그대로 복사해서 쓸 수 있는 문장 3개
+
+## 5. 자료 검증표
+아래 표 형식으로 작성
+
+| 자료/출처 | 핵심 내용 | 최신성 | 신뢰도 | 업무 적합도 | 선호도 | 판단 이유 |
+|---|---|---:|---:|---:|---:|---|
+
+- 최신성, 신뢰도, 업무 적합도, 선호도는 1~5점으로 평가
+- 신뢰도는 공식 기관/기업/언론/전문 보고서 여부를 기준으로 판단
+- 업무 적합도는 사무직이 실제로 따라 할 수 있는지 기준으로 판단
+- 선호도는 사용자의 요청에 얼마나 잘 맞는지 기준으로 판단
+
+## 6. 최종 추천 우선순위
+- 가장 먼저 참고할 자료 1~3순위와 이유
+
+## 7. 추가로 확인하면 좋은 질문
+- 다음 조사에 쓸 질문 3개
+
+## 8. 참고 출처
+- 검색에서 확인한 주요 출처를 제목과 링크로 정리
+---
+
+작성 조건:
+- 검색 결과에 근거해서 작성
+- 모르는 내용은 단정하지 말고 "추가 확인 필요"라고 표시
+- 너무 긴 설명보다 실제 업무에 쓸 수 있는 형태로 정리
+- 출처가 있는 내용과 의견/제안을 구분
+- 출처가 부족하거나 애매한 내용은 신뢰도 점수를 낮게 주고 이유를 설명
+- 선호도 점수가 높은 자료일수록 사용자의 목적에 더 직접적으로 맞아야 함
+- 한국어로 자연스럽게 작성
+""".strip()
+
+
+def create_work_prompt(task: str) -> str:
+    return f"""
+당신은 사무직 직장인의 반복 업무를 AI로 처리하게 도와주는 업무 자동화 코치입니다.
+
+사용자는 아래 사무업무를 AI로 처리하고 싶어합니다.
+최신 검색 정보를 참고해서, 이 업무를 AI로 처리할 수 있는지 판단하고
+실제로 따라 할 수 있는 처리 방법을 제시해주세요.
+
+[사용자 업무]
+{task}
+
+아래 형식을 반드시 지켜주세요.
+
+---
+# AI 사무업무 처리 가이드
+
+## 1. 처리 가능 여부
+- 가능 / 부분 가능 / 어려움 중 하나로 판단:
+- 그렇게 판단한 이유:
+- AI로 줄일 수 있는 작업:
+- 사람이 직접 확인해야 하는 작업:
+
+## 2. 추천 처리 방법
+| 단계 | 사용 도구 | 사용자가 할 일 | AI에게 맡길 일 | 예상 결과물 |
+|---|---|---|---|---|
+| 1 |  |  |  |  |
+| 2 |  |  |  |  |
+| 3 |  |  |  |  |
+
+## 3. 바로 복사해서 쓰는 AI 프롬프트
+```text
+여기에 사용자가 바로 복사해서 ChatGPT, Claude, Gemini 등에 넣을 수 있는 프롬프트 작성
+```
+
+## 4. 입력 자료 준비 방법
+- AI에 넣기 전에 정리해야 할 자료:
+- 개인정보나 민감정보를 가리는 방법:
+- 파일/표를 붙여넣을 때 주의할 점:
+
+## 5. 결과물 예시
+- AI가 어떤 형태로 결과를 내야 하는지 예시 작성
+- 표, 체크리스트, 보고서 초안 중 적합한 형식으로 작성
+
+## 6. 결과 검수 체크리스트
+- 숫자/금액이 맞는지 확인:
+- 누락된 항목이 없는지 확인:
+- 원본 자료와 비교해야 할 부분:
+- 사람이 최종 판단해야 할 부분:
+
+## 7. 더 정확하게 처리하기 위한 추가 질문
+- 사용자가 AI에게 추가로 물어보면 좋은 질문 3개
+
+## 8. 참고한 검색 기준
+- 어떤 기준으로 방법을 찾고 판단했는지 설명
+- 참고할 만한 키워드나 출처 유형 제안
+---
+
+작성 조건:
+- 단순 설명이 아니라 실제 업무 처리 순서로 작성
+- 사용자가 바로 따라 할 수 있게 구체적으로 작성
+- AI가 할 수 없는 부분은 솔직하게 구분
+- 민감정보, 개인정보, 회사 기밀은 가려야 한다고 안내
+- 한국어로 자연스럽게 작성
+""".strip()
+
+
+def add_user_options_prompt(base_prompt: str, output_format: str, output_style: str) -> str:
+    return f"""
+{base_prompt}
+
+[사용자 선택 옵션]
+- 원하는 결과 형식: {output_format}
+- 원하는 결과 스타일: {output_style}
+
+위 선택 옵션을 반드시 반영해서 작성해주세요.
+""".strip()
+
+
+def extract_text(data: dict) -> str:
+    candidates = data.get("candidates", [])
+    if not candidates:
+        raise RuntimeError("AI 응답이 비어 있습니다. 잠시 후 다시 시도해주세요.")
+
+    parts = candidates[0].get("content", {}).get("parts", [])
+    result = "\n".join(part.get("text", "") for part in parts).strip()
+    if not result:
+        raise RuntimeError("AI가 텍스트 결과를 반환하지 않았습니다.")
+
+    return result
+
+
+def extract_sources(data: dict) -> list[dict[str, str]]:
+    candidates = data.get("candidates", [])
+    if not candidates:
+        return []
+
+    metadata = candidates[0].get("groundingMetadata", {})
+    chunks = metadata.get("groundingChunks", [])
+    sources = []
+    seen = set()
+
+    for chunk in chunks:
+        web = chunk.get("web", {})
+        uri = web.get("uri", "")
+        title = web.get("title", uri)
+        if uri and uri not in seen:
+            seen.add(uri)
+            sources.append({"title": title or uri, "uri": uri})
+
+    return sources
+
+
+def call_gemini(api_key: str, prompt: str, use_search: bool = False) -> tuple[str, list[dict[str, str]]]:
+    model = "gemini-2.5-flash"
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+    headers = {
+        "Content-Type": "application/json",
+        "x-goog-api-key": api_key,
+    }
+    payload = {
+        "contents": [
+            {
+                "role": "user",
+                "parts": [{"text": prompt}],
+            }
+        ],
+        "generationConfig": {
+            "temperature": 0.8,
+            "maxOutputTokens": 6000,
+        },
     }
 
+    if use_search:
+        payload["tools"] = [{"google_search": {}}]
 
-def p(text: Any, style: ParagraphStyle) -> Paragraph:
-    return Paragraph(str(text).replace("\n", "<br/>"), style)
+    response = requests.post(url, headers=headers, json=payload, timeout=60)
+    if not response.ok:
+        try:
+            message = response.json()["error"]["message"]
+        except Exception:
+            message = response.text
+        raise RuntimeError(message)
 
-
-def bullets(items: list[str], style: ParagraphStyle) -> ListFlowable:
-    return ListFlowable(
-        [ListItem(p(item, style), leftIndent=8, bulletFontName=FONT_NAME) for item in items],
-        bulletType="bullet",
-        leftIndent=14,
-        bulletFontName=FONT_NAME,
-        bulletFontSize=7,
-    )
-
-
-def logo_image(uploaded_logo: Any, max_width: float = 34 * mm, max_height: float = 18 * mm) -> Image | None:
-    if uploaded_logo is None:
-        return None
-    image = Image(BytesIO(uploaded_logo.getvalue()))
-    ratio = min(max_width / image.imageWidth, max_height / image.imageHeight)
-    image.drawWidth = image.imageWidth * ratio
-    image.drawHeight = image.imageHeight * ratio
-    return image
+    data = response.json()
+    return extract_text(data), extract_sources(data)
 
 
-def build_pdf(items: list[dict[str, Any]], included: list[str], cautions: list[str], message: str, uploaded_logo: Any) -> bytes:
-    buffer = BytesIO()
-    s = make_styles()
-    doc = SimpleDocTemplate(buffer, pagesize=A4, leftMargin=18 * mm, rightMargin=18 * mm, topMargin=16 * mm, bottomMargin=14 * mm)
-    story: list[Any] = []
+def generate_plan(api_key: str, keyword: str) -> tuple[str, list[dict[str, str]]]:
+    return call_gemini(api_key, create_prompt(keyword), use_search=False)
 
-    left_header = [p("견 적 서", s["title"]), p("CREATIVE QUOTATION", s["small"])]
-    right_header = [
-        p(f"견적번호: {st.session_state.quote_number}", s["sub"]),
-        p(f"견적일: {st.session_state.quote_date.strftime('%Y년 %m월 %d일')}", s["sub"]),
-        p(f"유효기간: {st.session_state.valid_until.strftime('%Y년 %m월 %d일')}", s["sub"]),
-    ]
-    logo = logo_image(uploaded_logo)
-    if logo and st.session_state.logo_position == "상단 왼쪽":
-        header = Table([[logo, left_header, right_header]], colWidths=[36 * mm, 70 * mm, 60 * mm])
-    elif logo and st.session_state.logo_position == "상단 중앙":
-        story.extend([logo, Spacer(1, 5 * mm)])
-        header = Table([[left_header, right_header]], colWidths=[90 * mm, 76 * mm])
-    elif logo and st.session_state.logo_position == "상단 오른쪽":
-        header = Table([[left_header, right_header, logo]], colWidths=[76 * mm, 55 * mm, 35 * mm])
+
+def generate_report(
+    api_key: str,
+    topic: str,
+    output_format: str = "보고서",
+    output_style: str = "실무 실행용",
+) -> tuple[str, list[dict[str, str]]]:
+    prompt = add_user_options_prompt(create_report_prompt(topic), output_format, output_style)
+    return call_gemini(api_key, prompt, use_search=True)
+
+
+def generate_work_guide(
+    api_key: str,
+    task: str,
+    output_format: str = "체크리스트",
+    output_style: str = "실무 실행용",
+) -> tuple[str, list[dict[str, str]]]:
+    prompt = add_user_options_prompt(create_work_prompt(task), output_format, output_style)
+    return call_gemini(api_key, prompt, use_search=True)
+
+
+def validate_result(result: str, mode: str) -> None:
+    if "영상 기획서" in mode:
+        required_keywords = [
+            "바로 촬영 가능한 영상 제작안",
+            "15~20초 장면 구성표",
+            "촬영용 전체 대본",
+            "실제로 AI에게 입력할 프롬프트",
+            "준비물 체크리스트",
+            "편집 체크리스트",
+        ]
+        minimum_length = 1600
     else:
-        header = Table([[left_header, right_header]], colWidths=[90 * mm, 76 * mm])
-    header.setStyle(TableStyle([("VALIGN", (0, 0), (-1, -1), "TOP"), ("ALIGN", (-1, 0), (-1, 0), "RIGHT")]))
-    story.extend([header, Spacer(1, 8 * mm)])
+        required_keywords = [
+            "핵심 요약" if "검색해서 보고서" in mode else "처리 가능 여부",
+            "참고 출처" if "검색해서 보고서" in mode else "추천 처리 방법",
+        ]
+        minimum_length = 1200
 
-    info = [
-        [p("공급자", s["bold"]), p(st.session_state.supplier, s["small"]), p("고객명", s["bold"]), p(st.session_state.client_name, s["small"])],
-        [p("프로젝트명", s["bold"]), p(st.session_state.project_name, s["small"]), p("창작 분야", s["bold"]), p(st.session_state.template_name, s["small"])],
-        [p("납품 형식", s["bold"]), p(st.session_state.delivery_format, s["small"]), p("납기 예정", s["bold"]), p(f"착수 후 {st.session_state.delivery_days} 영업일", s["small"])],
-    ]
-    info_table = Table(info, colWidths=[24 * mm, 62 * mm, 24 * mm, 56 * mm])
-    info_table.setStyle(TableStyle([
-        ("BACKGROUND", (0, 0), (-1, -1), colors.HexColor("#F8FAFC")),
-        ("GRID", (0, 0), (-1, -1), 0.35, colors.HexColor("#D7DEE8")),
-        ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
-        ("LEFTPADDING", (0, 0), (-1, -1), 7),
-        ("RIGHTPADDING", (0, 0), (-1, -1), 7),
-        ("TOPPADDING", (0, 0), (-1, -1), 7),
-        ("BOTTOMPADDING", (0, 0), (-1, -1), 7),
-    ]))
-    story.append(info_table)
-
-    story.append(p("작업 항목", s["h2"]))
-    rows = [[p("항목", s["bold"]), p("설명", s["bold"]), p("수량", s["bold"]), p("금액", s["bold"])]]
-    for row in items:
-        amount = int(row.get("수량", 0)) * parse_money(row.get("단가", 0))
-        rows.append([p(row.get("항목", ""), s["small"]), p(row.get("설명", ""), s["small"]), p(row.get("수량", ""), s["small"]), p(money(amount), s["small"])])
-    table = Table(rows, colWidths=[37 * mm, 82 * mm, 15 * mm, 32 * mm], repeatRows=1)
-    table.setStyle(TableStyle([
-        ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#203A43")),
-        ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
-        ("GRID", (0, 0), (-1, -1), 0.35, colors.HexColor("#D7DEE8")),
-        ("ALIGN", (2, 1), (-1, -1), "RIGHT"),
-        ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
-        ("LEFTPADDING", (0, 0), (-1, -1), 7),
-        ("RIGHTPADDING", (0, 0), (-1, -1), 7),
-        ("TOPPADDING", (0, 0), (-1, -1), 7),
-        ("BOTTOMPADDING", (0, 0), (-1, -1), 7),
-    ]))
-    story.append(table)
-
-    subtotal = sum(int(row.get("수량", 0)) * parse_money(row.get("단가", 0)) for row in items)
-    vat = subtotal * VAT_RATE
-    total = subtotal + vat
-    totals = Table(
-        [[p("총 견적 (부가세 제외)", s["small"]), p(money(subtotal), s["small"])], [p("부가세", s["small"]), p(money(vat), s["small"])], [p("총 견적 (부가세 포함)", s["bold"]), p(money(total), s["bold"])]],
-        colWidths=[116 * mm, 50 * mm],
-    )
-    totals.setStyle(TableStyle([("ALIGN", (0, 0), (-1, -1), "RIGHT"), ("LINEABOVE", (0, 2), (-1, 2), 0.7, colors.HexColor("#0F766E"))]))
-    story.extend([Spacer(1, 4 * mm), totals, p("포함 사항", s["h2"]), bullets(included, s["small"]), p("유의사항", s["h2"]), bullets(cautions, s["small"]), p("고객 전달 메모", s["h2"])])
-
-    memo = Table([[p(message, s["small"])]], colWidths=[166 * mm])
-    memo.setStyle(TableStyle([
-        ("BACKGROUND", (0, 0), (-1, -1), colors.HexColor("#F8FAFC")),
-        ("BOX", (0, 0), (-1, -1), 0.35, colors.HexColor("#D7DEE8")),
-        ("LEFTPADDING", (0, 0), (-1, -1), 9),
-        ("RIGHTPADDING", (0, 0), (-1, -1), 9),
-        ("TOPPADDING", (0, 0), (-1, -1), 8),
-        ("BOTTOMPADDING", (0, 0), (-1, -1), 8),
-    ]))
-    story.append(memo)
-
-    def footer(canvas, doc_obj):
-        canvas.saveState()
-        canvas.setFont(FONT_NAME, 7)
-        canvas.setFillColor(colors.HexColor("#64748B"))
-        canvas.drawString(18 * mm, 9 * mm, st.session_state.supplier)
-        canvas.drawRightString(192 * mm, 9 * mm, str(doc_obj.page))
-        canvas.restoreState()
-
-    doc.build(story, onFirstPage=footer, onLaterPages=footer)
-    return buffer.getvalue()
-
-
-def build_eml(subject: str, body: str, pdf_bytes: bytes, pdf_name: str) -> bytes:
-    msg = EmailMessage()
-    msg["Subject"] = subject
-    msg["From"] = st.session_state.supplier_email or "sender@example.com"
-    msg["To"] = st.session_state.client_email or "client@example.com"
-    msg.set_content(body)
-    msg.add_attachment(pdf_bytes, maintype="application", subtype="pdf", filename=pdf_name)
-    return msg.as_bytes()
-
-
-def send_email(host: str, port: int, user: str, password: str, sender: str, recipient: str, subject: str, body: str, pdf_bytes: bytes, pdf_name: str) -> None:
-    msg = EmailMessage()
-    msg["Subject"] = subject
-    msg["From"] = sender
-    msg["To"] = recipient
-    msg.set_content(body)
-    msg.add_attachment(pdf_bytes, maintype="application", subtype="pdf", filename=pdf_name)
-    with smtplib.SMTP(host, port, timeout=30) as smtp:
-        smtp.starttls()
-        if user or password:
-            smtp.login(user, password)
-        smtp.send_message(msg)
-
-
-def download_button(label: str, data: bytes, filename: str, mime: str) -> None:
-    st.download_button(label, data=data, file_name=filename, mime=mime, width="stretch")
-
-
-st.set_page_config(page_title="창작 프리랜서 견적서 앱", page_icon="📄", layout="wide")
-seed_state()
-
-st.markdown(
-    """
-    <style>
-    .block-container { padding-top: 1.2rem; max-width: 1220px; }
-    [data-testid="stMetricValue"] { font-size: 1.45rem; }
-    .hero-title { font-size: 2.05rem; font-weight: 800; color: #172033; margin-bottom: .2rem; }
-    .hero-sub { color: #475569; font-size: 1rem; line-height: 1.6; margin-bottom: .9rem; }
-    </style>
-    """,
-    unsafe_allow_html=True,
-)
-st.markdown('<div class="hero-title">창작 프리랜서 견적서 자동 생성 앱</div>', unsafe_allow_html=True)
-st.markdown('<div class="hero-sub">공개 단가 자료를 기준으로 평균/시장 참고가를 보여주고, 고객이 납득할 수 있는 견적서를 만듭니다.</div>', unsafe_allow_html=True)
-
-top1, top2, top3 = st.columns([1.05, .9, 1.35])
-with top1:
-    st.selectbox("창작 분야", list(CREATIVE_TEMPLATES.keys()), key="template_name", on_change=reset_template)
-with top2:
-    st.selectbox("퀄리티 단계", list(QUALITY_LEVELS.keys()), key="quality_name", on_change=reset_template)
-with top3:
-    market = CREATIVE_TEMPLATES[st.session_state.template_name]["market"]
-    target_total = get_market_total(st.session_state.template_name, st.session_state.quality_name)
-    st.info(
-        f"평균/시장 참고가: {money(market['average'])}\n\n"
-        f"선택 단계 기준금액: {money(target_total) if target_total else '자료 보완 필요'}\n\n"
-        f"기준: {market['summary']}"
-    )
-    if market["url"]:
-        st.markdown(f"[단가 출처 보기]({market['url']})")
-    st.caption(f"출처: {market['source']}")
-
-tab_write, tab_pdf, tab_email = st.tabs(["견적 작성", "PDF 생성", "이메일 전달"])
-
-with tab_write:
-    left, right = st.columns(2)
-    with left:
-        st.subheader("기본 정보")
-        a, b = st.columns(2)
-        with a:
-            st.text_input("견적번호", key="quote_number")
-            st.date_input("견적일", key="quote_date")
-            st.text_input("공급자", key="supplier")
-            st.text_input("공급자 이메일", key="supplier_email")
-        with b:
-            st.date_input("유효기간", key="valid_until")
-            st.text_input("고객명", key="client_name")
-            st.text_input("고객 이메일", key="client_email")
-            st.text_input("공급자 연락처", key="supplier_phone")
-        st.text_input("프로젝트명", key="project_name")
-        c, d, e = st.columns(3)
-        with c:
-            st.text_input("납품 형식", key="delivery_format")
-        with d:
-            st.number_input("납기 예정(영업일)", min_value=1, max_value=90, step=1, key="delivery_days")
-        with e:
-            st.number_input("계약금 비율(%)", min_value=0, max_value=100, step=5, key="deposit_rate")
-        st.number_input("기본 수정 횟수", min_value=0, max_value=20, step=1, key="revision_count")
-
-    with right:
-        st.subheader("브랜드/전달 설정")
-        uploaded_logo = st.file_uploader("로고 업로드", type=["png", "jpg", "jpeg"])
-        st.selectbox("로고 위치", LOGO_POSITIONS, key="logo_position")
-        st.selectbox("전달 메시지 톤", MESSAGE_TONES, key="message_tone")
-        st.text_area("고객에게 추가로 전달할 메모", key="extra_note", height=120)
-
-    st.subheader("작업 항목")
-    st.caption("단가는 위 시장 참고가를 항목 비중으로 나눠 자동 배분합니다. 실제 작업 범위에 맞게 직접 수정할 수 있습니다.")
-    edited = st.data_editor(
-        st.session_state.quote_items,
-        num_rows="dynamic",
-        width="stretch",
-        column_config={
-            "항목": st.column_config.TextColumn(width="medium"),
-            "설명": st.column_config.TextColumn(width="large"),
-            "수량": st.column_config.NumberColumn(min_value=1, step=1, width="small"),
-            "단가": st.column_config.NumberColumn(min_value=0, step=10000, format="%d원", width="medium"),
-        },
-        key=f"item_editor_{st.session_state.item_editor_version}",
-    )
-    st.session_state.quote_items = edited
-    subtotal = sum(int(row.get("수량", 0)) * parse_money(row.get("단가", 0)) for row in edited)
-    vat = int(round(subtotal * VAT_RATE))
-    total = subtotal + vat
-    m1, m2, m3 = st.columns(3)
-    m1.metric("부가세 제외", money(subtotal))
-    m2.metric("부가세", money(vat))
-    m3.metric("부가세 포함", money(total))
-
-with tab_pdf:
-    current_items = deepcopy(st.session_state.quote_items)
-    included = CREATIVE_TEMPLATES[st.session_state.template_name]["included"]
-    cautions = build_cautions()
-    message = client_message(current_items)
-
-    left, right = st.columns([.95, 1.05])
-    with left:
-        st.subheader("견적서 요약")
-        st.write(f"**창작 분야:** {st.session_state.template_name}")
-        st.write(f"**퀄리티:** {st.session_state.quality_name}")
-        st.write(f"**납품 형식:** {st.session_state.delivery_format}")
-        st.write(f"**납기:** 착수 후 {st.session_state.delivery_days} 영업일")
-        st.write("**포함 사항**")
-        for item in included:
-            st.write(f"- {item}")
-        st.write("**유의사항**")
-        for item in cautions:
-            st.write(f"- {item}")
-        if st.button("PDF 생성/새로고침", type="primary", width="stretch"):
-            pdf_name = f"{st.session_state.project_name}_견적서.pdf".replace("/", "_").replace("\\", "_")
-            st.session_state.generated_pdf = build_pdf(current_items, included, cautions, message, uploaded_logo)
-            st.session_state.generated_pdf_name = pdf_name
-        if st.session_state.generated_pdf:
-            download_button("PDF 다운로드", st.session_state.generated_pdf, st.session_state.generated_pdf_name or "견적서.pdf", "application/pdf")
-
-    with right:
-        st.subheader("PDF 미리보기")
-        if st.session_state.generated_pdf:
-            encoded = base64.b64encode(st.session_state.generated_pdf).decode("utf-8")
-            st.markdown(f'<iframe src="data:application/pdf;base64,{encoded}" width="100%" height="720"></iframe>', unsafe_allow_html=True)
+        if "검색해서 보고서" in mode:
+            required_keywords.extend(["자료 검증표", "최종 추천 우선순위"])
         else:
-            st.info("왼쪽의 PDF 생성/새로고침 버튼을 누르면 미리보기와 다운로드 버튼이 나타납니다.")
+            required_keywords.extend(["바로 복사해서 쓰는 AI 프롬프트"])
 
-with tab_email:
-    current_items = deepcopy(st.session_state.quote_items)
-    included = CREATIVE_TEMPLATES[st.session_state.template_name]["included"]
-    cautions = build_cautions()
-    default_body = client_message(current_items)
-    subject = st.text_input("이메일 제목", value=f"[견적서] {st.session_state.project_name}")
-    body = st.text_area("이메일 본문", value=default_body, height=260)
+    missing = [keyword for keyword in required_keywords if keyword not in result]
+    if missing or len(result) < minimum_length:
+        missing_text = ", ".join(missing) if missing else "결과 길이가 너무 짧음"
+        raise RuntimeError(
+            f"AI 응답이 완성되지 않았습니다. 다시 실행해주세요. 부족한 항목: {missing_text}"
+        )
 
-    c1, c2 = st.columns(2)
-    with c1:
-        if st.button("첨부 이메일 파일 생성", type="primary", width="stretch"):
-            pdf_name = f"{st.session_state.project_name}_견적서.pdf".replace("/", "_").replace("\\", "_")
-            pdf_bytes = build_pdf(current_items, included, cautions, body, uploaded_logo)
-            st.session_state.generated_eml = build_eml(subject, body, pdf_bytes, pdf_name)
-        if st.session_state.generated_eml:
-            download_button("첨부 포함 이메일 파일(.eml) 다운로드", st.session_state.generated_eml, f"{st.session_state.project_name}_견적메일.eml", "message/rfc822")
-    with c2:
-        mailto = "mailto:" + st.session_state.client_email + "?subject=" + subject.replace(" ", "%20") + "&body=" + body[:1500].replace("\n", "%0D%0A").replace(" ", "%20")
-        st.link_button("메일앱에서 본문 열기", mailto, width="stretch")
 
-    with st.expander("SMTP로 바로 이메일 발송하기"):
-        smtp_host = st.text_input("SMTP 서버", value="smtp.gmail.com")
-        smtp_port = st.number_input("포트", min_value=1, max_value=65535, value=587)
-        smtp_user = st.text_input("SMTP 아이디", value=st.session_state.supplier_email)
-        smtp_password = st.text_input("SMTP 비밀번호/앱 비밀번호", type="password")
-        sender = st.text_input("발신 이메일", value=st.session_state.supplier_email)
-        recipient = st.text_input("수신 이메일", value=st.session_state.client_email)
-        if st.button("PDF 첨부해서 이메일 보내기", type="primary", width="stretch"):
-            if not sender or not recipient or not smtp_host:
-                st.warning("발신 이메일, 수신 이메일, SMTP 서버를 입력해주세요.")
-            else:
-                try:
-                    pdf_name = f"{st.session_state.project_name}_견적서.pdf".replace("/", "_").replace("\\", "_")
-                    pdf_bytes = build_pdf(current_items, included, cautions, body, uploaded_logo)
-                    send_email(smtp_host, int(smtp_port), smtp_user, smtp_password, sender, recipient, subject, body, pdf_bytes, pdf_name)
-                    st.success("이메일을 발송했습니다.")
-                except Exception as error:
-                    st.error("이메일 발송에 실패했습니다. SMTP 정보와 앱 비밀번호를 확인해주세요.")
-                    st.code(str(error), language="text")
+st.set_page_config(page_title="직장인 사무업무 AI 사용법 검색", page_icon="💼", layout="wide")
+st.title("직장인 사무업무 AI 사용법 검색")
+st.caption("사무업무에 AI를 어떻게 활용할 수 있는지 검색하고, 정리하고, 실행 방법까지 안내합니다.")
+
+api_key = load_secret_value("GOOGLE_API_KEY")
+
+if "last_result" not in st.session_state:
+    st.session_state.last_result = ""
+if "last_keyword" not in st.session_state:
+    st.session_state.last_keyword = ""
+if "last_sources" not in st.session_state:
+    st.session_state.last_sources = []
+if "last_mode" not in st.session_state:
+    st.session_state.last_mode = ""
+if "last_saved_path" not in st.session_state:
+    st.session_state.last_saved_path = ""
+if "last_download_name" not in st.session_state:
+    st.session_state.last_download_name = "result.txt"
+if "input_text" not in st.session_state:
+    st.session_state.input_text = load_sample_input()
+if "report_input_text" not in st.session_state:
+    st.session_state.report_input_text = load_sample_report_input()
+if "work_input_text" not in st.session_state:
+    st.session_state.work_input_text = load_sample_work_input()
+if "selected_popular_task" not in st.session_state:
+    st.session_state.selected_popular_task = ""
+if "selected_popular_task_text" not in st.session_state:
+    st.session_state.selected_popular_task_text = ""
+if "selected_role_task" not in st.session_state:
+    st.session_state.selected_role_task = ""
+if "use_mode_choice" not in st.session_state:
+    st.session_state.use_mode_choice = "쉬운 선택"
+
+
+st.markdown("### 사용 방식")
+mode_col1, mode_col2 = st.columns(2)
+with mode_col1:
+    if st.button("쉬운 선택", type="primary" if st.session_state.use_mode_choice == "쉬운 선택" else "secondary", use_container_width=True):
+        st.session_state.use_mode_choice = "쉬운 선택"
+with mode_col2:
+    if st.button("직접 입력", type="primary" if st.session_state.use_mode_choice == "직접 입력" else "secondary", use_container_width=True):
+        st.session_state.use_mode_choice = "직접 입력"
+
+if st.session_state.use_mode_choice == "쉬운 선택":
+    st.markdown("### 처음이라면 여기서 시작하세요")
+    st.caption("내 직무를 고르고, 자주 하는 업무를 누르면 아래 입력창이 자동으로 채워집니다.")
+
+    role_tabs = st.tabs(list(ROLE_TASKS.keys()))
+    for role_tab, (role, tasks) in zip(role_tabs, ROLE_TASKS.items()):
+        with role_tab:
+            task_cols = st.columns(3)
+            for index, (title, task_text) in enumerate(tasks):
+                with task_cols[index % 3]:
+                    st.button(
+                        title,
+                        key=f"role_task_{role}_{index}",
+                        use_container_width=True,
+                        on_click=apply_role_task,
+                        args=(role, title, task_text),
+                    )
+
+    if st.session_state.selected_role_task:
+        st.success(f"선택한 업무: {st.session_state.selected_role_task}")
+        st.info("아래 입력창에 내용이 채워졌습니다. 바로 AI 직원 실행하기를 누르면 됩니다.")
+else:
+    st.markdown("### 직접 입력")
+    st.caption("AI 활용에 익숙하다면 원하는 업무를 자유롭게 적어주세요.")
+
+st.subheader("어떤 사무업무를 끝내고 싶나요?")
+
+if st.button("업무 처리 예시 내용으로 채우기"):
+    st.session_state.work_input_text = load_sample_work_input()
+
+keyword = st.text_area(
+    "처리하고 싶은 업무를 적어주세요",
+    key="work_input_text",
+    height=190,
+    placeholder="예: 회의록을 보고 결정사항과 할 일을 정리하고 싶어요.",
+)
+
+st.subheader("AI 직원 실행")
+
+if st.button("AI 직원 실행하기", type="primary"):
+    if not api_key.strip():
+        st.warning("Streamlit Secrets 또는 .env 파일에 GOOGLE_API_KEY를 설정해주세요.")
+    elif not keyword.strip():
+        st.warning("업무 상황 또는 키워드를 입력해주세요.")
+    else:
+        with st.spinner("AI 직원이 작업하는 중입니다..."):
+            try:
+                result, sources = generate_work_guide(api_key.strip(), keyword.strip())
+
+                mode = "AI로 사무업무 처리하기"
+                validate_result(result, mode)
+
+                st.session_state.last_result = result
+                st.session_state.last_keyword = keyword.strip()
+                st.session_state.last_sources = sources
+                st.session_state.last_mode = mode
+                st.session_state.last_download_name = make_result_filename(mode)
+                st.session_state.last_saved_path = save_result_file(result, mode)
+                st.success("생성 완료!")
+            except Exception as error:
+                if "AI 응답이 완성되지 않았습니다" in str(error):
+                    st.error("AI가 결과를 끝까지 완성하지 못했습니다. 같은 내용으로 한 번 더 실행해주세요.")
+                else:
+                    st.error(
+                        "오류가 발생했습니다. API 연결 또는 Gemini 사용 설정을 확인해주세요."
+                    )
+                st.code(str(error), language="text")
+
+if st.session_state.last_result:
+    st.subheader("생성 결과 확인")
+    st.info("아래 결과는 화면을 다시 그려도 유지됩니다. 다운로드 버튼을 눌러도 결과가 사라지지 않습니다.")
+    if st.session_state.last_saved_path:
+        st.success("결과 파일이 PC에 자동 저장되었습니다.")
+        st.code(st.session_state.last_saved_path, language="text")
+
+    tab_preview, tab_copy = st.tabs(["보기", "복사용 텍스트"])
+    with tab_preview:
+        st.markdown(st.session_state.last_result)
+        if st.session_state.last_sources:
+            st.markdown("### 확인된 참고 출처")
+            st.caption("AI가 검색 과정에서 확인한 출처입니다. 본문 안의 자료 검증표와 함께 보세요.")
+            for index, source in enumerate(st.session_state.last_sources, start=1):
+                st.markdown(f"{index}. [{source['title']}]({source['uri']})")
+
+    with tab_copy:
+        st.text_area(
+            "생성된 기획서 전체 텍스트",
+            value=st.session_state.last_result,
+            height=420,
+        )
+
+    download_col, save_col = st.columns(2)
+    with download_col:
+        st.download_button(
+            label="결과 다운로드",
+            data=st.session_state.last_result.encode("utf-8-sig"),
+            file_name=st.session_state.last_download_name,
+            mime="text/plain; charset=utf-8",
+            key=f"download_{st.session_state.last_download_name}",
+            use_container_width=True,
+        )
+    with save_col:
+        if st.button("PC에 파일로 다시 저장", use_container_width=True):
+            st.session_state.last_saved_path = save_result_file(
+                st.session_state.last_result,
+                st.session_state.last_mode,
+            )
+            st.success("다시 저장했습니다.")
+            st.code(st.session_state.last_saved_path, language="text")
